@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#7ec8ff">
+  <meta name="mobile-web-app-capable" content="yes">
+  <title>Body Parts Sandbox</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='%23f2b98a'/%3E%3Ccircle cx='11' cy='14' r='2.2' fill='%23222'/%3E%3Ccircle cx='21' cy='14' r='2.2' fill='%23222'/%3E%3Cpath d='M10 20q6 5 12 0' stroke='%23222' stroke-width='2.4' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./style.css">
+  <script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }</script>
+</head>
+<body class="state-title">
+  <canvas id="game" aria-label="Body Parts Sandbox game view"></canvas>
+
+  <!-- Heads-up display -->
+  <div id="hud" class="hud">
+    <div class="hud-row">
+      <div class="hud-panel">
+        <div class="hud-title">Body parts: <b id="partCount">1</b>/6</div>
+        <div id="partIcons">
+          <span class="badge on" data-part="head" title="Head"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></svg></span>
+          <span class="badge" data-part="torso" title="Torso"><svg viewBox="0 0 24 24"><rect x="7" y="5" width="10" height="14" rx="4"/></svg></span>
+          <span class="badge" data-part="armL" title="Left arm"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="5.5" height="18" rx="2.7" transform="rotate(-24 12 12)"/></svg></span>
+          <span class="badge" data-part="armR" title="Right arm"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="5.5" height="18" rx="2.7" transform="rotate(24 12 12)"/></svg></span>
+          <span class="badge" data-part="legL" title="Left leg"><svg viewBox="0 0 24 24"><rect x="7" y="3" width="5.5" height="16" rx="2.7"/><rect x="4.5" y="16" width="9" height="4.5" rx="2"/></svg></span>
+          <span class="badge" data-part="legR" title="Right leg"><svg viewBox="0 0 24 24"><rect x="11.5" y="3" width="5.5" height="16" rx="2.7"/><rect x="10.5" y="16" width="9" height="4.5" rx="2"/></svg></span>
+        </div>
+      </div>
+      <button id="pauseBtn" class="icon-btn" type="button" aria-label="Pause"><i></i><i></i></button>
+    </div>
+    <div id="compass" class="compass">
+      <span class="arrow" id="compassArrow"><svg viewBox="0 0 24 24"><path d="M12 2 L20 21 L12 16.5 L4 21 Z"/></svg></span>
+      <span id="compassLabel">Torso · 8 m</span>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status"></div>
+
+  <div id="prompt" class="prompt hidden">
+    <span id="promptText">Pick up Torso</span>
+    <span id="promptHint" class="prompt-hint">E</span>
+  </div>
+
+  <!-- Touch controls (shown only on touch devices while playing) -->
+  <div id="touchUI">
+    <div id="stick" aria-label="Move stick"><div id="stickKnob"></div></div>
+    <button id="btnGrab" class="ctrl-btn" type="button">GRAB</button>
+    <button id="btnJump" class="ctrl-btn" type="button">JUMP</button>
+  </div>
+
+  <!-- Start screen -->
+  <div id="titleScreen" class="overlay">
+    <div class="card">
+      <div class="kicker">A SILLY 3D SANDBOX</div>
+      <h1>Body Parts <span>Sandbox</span></h1>
+      <p class="sub">Barnaby the head has lost his body! He is stuck on top of the playground slide. Roll, hop and jump around Tumbleweed Park to find his missing bits.</p>
+      <button id="startBtn" class="big-btn" type="button">TAP TO PLAY</button>
+      <p class="padline" id="padLine">On a controller: press <b>A</b> to play</p>
+      <ul class="howto">
+        <li><b>Touch</b><span>Stick to roll · JUMP · GRAB</span></li>
+        <li><b>Controller</b><span>Stick / D-pad to roll · A jump · X grab · Start pause</span></li>
+        <li><b>Keyboard</b><span>WASD / arrows · Space jump · E grab · P pause</span></li>
+      </ul>
+      <p class="goal">Find 5 body parts to build Barnaby a body. 6/6 makes him whole!</p>
+    </div>
+  </div>
+
+  <!-- Pause screen -->
+  <div id="pauseScreen" class="overlay hidden">
+    <div class="card small">
+      <h2>Paused</h2>
+      <p class="sub">Take a breather. Barnaby is not going anywhere.</p>
+      <button id="resumeBtn" class="big-btn" type="button">RESUME</button>
+      <button id="restartBtn" class="ghost-btn" type="button">Start over</button>
+      <p class="padline">Press <b>A</b> or <b>Start</b> to resume</p>
+    </div>
+  </div>
+
+  <!-- Win screen -->
+  <div id="winScreen" class="overlay hidden">
+    <div class="card small">
+      <div class="kicker">6 / 6 BODY PARTS</div>
+      <h2>You're whole again!</h2>
+      <p class="sub">Barnaby has his body back. He does a happy little wiggle.</p>
+      <button id="keepBtn" class="big-btn" type="button">KEEP EXPLORING</button>
+      <button id="againBtn" class="ghost-btn" type="button">Play again</button>
+    </div>
+  </div>
+
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>
