@@ -1,26 +1,24 @@
-// Body Parts Sandbox - game loop, physics, camera, HUD and state.
+// Body Parts Sandbox - game loop, physics, orbit camera, prompts and state.
 import * as THREE from 'three';
 import { Input } from './input.js';
-import { buildWorld, PART_DEFS, PARK_HALF } from './world.js';
-import { createPlayer, extFor, HEAD_R } from './player.js';
+import { buildWorld } from './world.js';
+import { createPlayer, HEAD_R } from './player.js';
+import { createSfx } from './audio.js';
 
 // ---------- DOM ----------
 const $ = (id) => document.getElementById(id);
 const canvas = $('game');
 const body = document.body;
-const partCountEl = $('partCount');
-const iconEls = Array.from(document.querySelectorAll('#partIcons .badge'));
-const compassEl = $('compass');
-const compassArrow = $('compassArrow');
-const compassLabel = $('compassLabel');
+const areaNameEl = $('areaName');
+const areaHintEl = $('areaHint');
 const toastEl = $('toast');
 const promptEl = $('prompt');
 const promptText = $('promptText');
 const promptHint = $('promptHint');
 const titleScreen = $('titleScreen');
 const pauseScreen = $('pauseScreen');
-const winScreen = $('winScreen');
 const padLine = $('padLine');
+const fadeEl = $('fade');
 
 // ---------- renderer / scene ----------
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -29,11 +27,12 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 
+const SKY = '#84cdff';
 const scene = new THREE.Scene();
-scene.background = new THREE.Color('#84cdff');
-scene.fog = new THREE.Fog('#a9dcff', 52, 112);
+scene.background = new THREE.Color(SKY);
+scene.fog = new THREE.Fog('#a9dcff', 55, 135);
 
-const camera = new THREE.PerspectiveCamera(58, 1, 0.1, 240);
+const camera = new THREE.PerspectiveCamera(58, 1, 0.1, 300);
 
 const hemi = new THREE.HemisphereLight('#e6f6ff', '#7fa35c', 1.15);
 scene.add(hemi);
@@ -54,104 +53,91 @@ scene.add(sun, sun.target);
 
 const world = buildWorld(scene);
 const player = createPlayer(scene);
-
-// ---------- audio (tiny synth, unlocked on first tap) ----------
-let actx = null;
-function unlockAudio() {
-  try {
-    if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
-    if (actx.state === 'suspended') actx.resume();
-  } catch (_) { actx = null; }
-}
-function tone(freq, start, dur, type = 'triangle', vol = 0.1, slideTo = 0) {
-  if (!actx) return;
-  try {
-    const o = actx.createOscillator();
-    const g = actx.createGain();
-    o.type = type;
-    const t0 = actx.currentTime + start;
-    o.frequency.setValueAtTime(freq, t0);
-    if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
-    g.gain.setValueAtTime(0.0001, t0);
-    g.gain.exponentialRampToValueAtTime(vol, t0 + 0.015);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    o.connect(g).connect(actx.destination);
-    o.start(t0);
-    o.stop(t0 + dur + 0.04);
-  } catch (_) { /* ignore */ }
-}
-const sfx = {
-  jump: () => tone(320, 0, 0.16, 'triangle', 0.1, 640),
-  land: () => tone(150, 0, 0.09, 'sine', 0.07, 80),
-  pickup: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, i * 0.07, 0.2, 'triangle', 0.11)),
-  start: () => [392, 523, 659].forEach((f, i) => tone(f, i * 0.08, 0.22, 'triangle', 0.1)),
-  win: () => [523, 659, 784, 1047, 1319, 1568].forEach((f, i) => tone(f, i * 0.1, 0.34, 'triangle', 0.11)),
-};
+const sfx = createSfx();
 
 // ---------- input ----------
 const input = new Input();
 if (input.isTouch) body.classList.add('is-touch');
 window.addEventListener('touchstart', () => body.classList.add('is-touch'), { passive: true, once: true });
-input.bindTouch({ stickEl: $('stick'), knobEl: $('stickKnob'), jumpEl: $('btnJump'), grabEl: $('btnGrab') });
+input.bindTouch({
+  stickEl: $('stick'), knobEl: $('stickKnob'),
+  lookEl: $('lookPad'), lookKnobEl: $('lookKnob'),
+  jumpEl: $('btnJump'), grabEl: $('btnGrab'),
+});
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
-// ---------- game state ----------
+// ---------- constants ----------
 const R = HEAD_R;
 const GRAV = 26;
 const MOVE_SPEED = 6.4;
 const JUMP_V = 9.6;
-const HOP_V = 2.9;
 const STEP = 0.5;
-const START_POS = new THREE.Vector3(-6.55, 2.4 + R, -3.1);
-const START_YAW = -Math.PI / 2; // camera behind the slide, looking east: forward rolls down the chute
+const START_POS = new THREE.Vector3(-7.6, 2.4 + R, -3.1);
+const START_YAW = -Math.PI / 2 + 0.25; // behind the playset, looking down the slide
+const START_PITCH = 0.34;
+const KICK_YAW = -0.5; // side-on follow view as the head leaves the playset
+const KICK_PITCH = 0.4;
+const PITCH_MIN = 0.06;
+const PITCH_MAX = 1.12;
+const CAM_DIST = 7.0;
+const TURN_SPEED = 2.7;
+const PITCH_SPEED = 1.8;
+const KICK_HIT = 0.46;
+const KICK_END = 1.3;
+const SHOT_T = 2.1;
+const SAFE_YAW = 0; // camera south of the head when arriving in the cavern
 
-let state = 'title';
-let collected = new Set(['head']);
-let tGlobal = 0;   // animation clock (always runs)
-let tPlay = 0;     // time since this run started
-
-const P = {
-  pos: START_POS.clone(),
-  vel: new THREE.Vector3(),
-  grounded: true,
-  ext: 0,
-  hopTimer: 0.3,
-};
-const anim = { bodyYaw: 0, bodyYawTarget: 0, landSquash: 0, popT: {} };
-
-let camYaw = START_YAW;
-const camPos = new THREE.Vector3();
-const camLook = new THREE.Vector3();
-const desiredCam = new THREE.Vector3();
-const desiredLook = new THREE.Vector3();
-
-let jumpBuffer = 0;
-let grabQueued = false;
-let nearPart = null;
-let winTimer = 0;
-let hintFollowShown = false;
-let toastTimer = 0;
-let padLineState = null;
-
-const PART_FLAVOR = {
-  torso: 'Torso found! Now you are somebody.',
-  armL: 'Left arm found! Wave hello.',
-  armR: 'Right arm found! Double wave.',
-  legL: 'Left leg found! One step closer.',
-  legR: 'Right leg found! You are whole again!',
-};
-
-const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-const lerp = (a, b, k) => a + (b - a) * k;
+const clamp = (v, a, b2) => Math.min(b2, Math.max(a, v));
+const lerp = (a, b2, k) => a + (b2 - a) * k;
 function approach(v, target, maxDelta) {
   const d = target - v;
   if (Math.abs(d) <= maxDelta) return target;
   return v + Math.sign(d) * maxDelta;
 }
-function angLerp(a, b, k) {
-  const d = ((((b - a + Math.PI) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) - Math.PI;
-  return a + d * k;
-}
+
+// ---------- game state ----------
+let state = 'title'; // title | playing | paused
+let phase = 'kick'; // kick | play | shot | hole
+let tGlobal = 0;
+let tPlay = 0;
+let inCavern = false;
+let jumpUnlocked = false;
+
+let camYaw = START_YAW;
+let camPitch = START_PITCH;
+const camPos = new THREE.Vector3();
+const camLook = new THREE.Vector3();
+const desiredCam = new THREE.Vector3();
+const desiredLook = new THREE.Vector3();
+
+const P = {
+  pos: START_POS.clone(),
+  vel: new THREE.Vector3(),
+  grounded: true,
+};
+let jumpBuffer = 0;
+let grabQueued = false;
+let kickT = 0;
+let kickHit = false;
+let kickCamDone = false;
+const CINE_POS = new THREE.Vector3(-8.15, 3.85, 5.0);
+const CINE_LOOK = new THREE.Vector3(-8.35, 3.2, -3.1);
+let shotT = 0;
+let shotHit = false;
+let shotT0 = 0;
+let holeT = 0;
+let fadeVal = 0;
+let fadeDir = 0; // 1 fading out, -1 fading in
+let holeTeleported = false;
+let golferSwingT = -1;
+let nearTee = false;
+let nearForeman = false;
+let toastTimer = 0;
+let padLineState = null;
+let bonkTimer = 0;
+let splashTimer = 0;
+let areaKey = '';
+const lastBonk = { mat: null, pitch: 0, t: 0 };
 
 // ---------- UI helpers ----------
 function showToast(text, duration = 3.2) {
@@ -161,154 +147,228 @@ function showToast(text, duration = 3.2) {
   toastTimer = setTimeout(() => toastEl.classList.remove('show'), duration * 1000);
 }
 function setStateClass() {
-  body.classList.remove('state-title', 'state-playing', 'state-paused', 'state-won');
+  body.classList.remove('state-title', 'state-playing', 'state-paused');
   body.classList.add('state-' + state);
 }
-function updateBadges(popKey) {
-  partCountEl.textContent = String(collected.size);
-  for (const el of iconEls) {
-    const key = el.dataset.part;
-    el.classList.toggle('on', collected.has(key));
-    if (key === popKey) {
-      el.classList.remove('pop');
-      void el.offsetWidth;
-      el.classList.add('pop');
-    }
-  }
-}
 function updatePrompt() {
-  if (!nearPart || state !== 'playing') {
+  if (state !== 'playing' || phase !== 'play' || (!nearTee && !nearForeman)) {
     promptEl.classList.add('hidden');
     return;
   }
-  const def = PART_DEFS.find((d) => d.key === nearPart);
-  promptText.textContent = `Pick up ${def.label}`;
-  promptHint.textContent = input.isTouch ? 'TAP GRAB' : input.padConnected ? 'PRESS X' : 'PRESS E';
+  const useHint = input.isTouch ? 'TAP USE' : input.padConnected ? 'PRESS X' : 'PRESS E';
+  if (nearTee) {
+    promptText.textContent = 'TEE';
+    promptHint.textContent = useHint;
+  } else {
+    promptText.textContent = '???';
+    promptHint.textContent = 'TALK LATER';
+  }
   promptEl.classList.remove('hidden');
 }
+function updateArea(force = false) {
+  let name;
+  let hint;
+  if (inCavern) {
+    name = 'Mole Cavern';
+    hint = 'Find the mole with the yellow "!"';
+  } else if (P.pos.x > 52) {
+    name = 'Golf Course';
+    hint = 'Roll to the first tee and press USE';
+  } else if (P.pos.x > 31) {
+    name = 'Dirt Road';
+    hint = 'Cross the creek bridge to the golf course';
+  } else if (P.pos.x > -14.5 && P.pos.x < 14.5 && P.pos.z > -12.5 && P.pos.z < 12.5) {
+    name = 'Playground';
+    hint = 'Roll down the slide!';
+  } else {
+    name = 'Tumbleweed Park';
+    hint = 'Dirt road → over the hill, to the east';
+  }
+  const key = name + '|' + hint;
+  if (!force && key === areaKey) return;
+  areaKey = key;
+  areaNameEl.textContent = name;
+  areaHintEl.textContent = hint;
+}
 
-// ---------- collisions ----------
-function resolveWalls(pos, r) {
-  const circles = world.circles;
-  const boxes = world.boxes;
-  for (let iter = 0; iter < 2; iter++) {
-    for (let i = 0; i < circles.length; i++) {
-      const c = circles[i];
-      const dx = pos.x - c.x;
-      const dz = pos.z - c.z;
-      const min = c.r + r;
-      const d2 = dx * dx + dz * dz;
-      if (d2 < min * min) {
-        const d = Math.sqrt(d2) || 0.0001;
-        const push = min - d;
-        pos.x += (dx / d) * push;
-        pos.z += (dz / d) * push;
-      }
+// ---------- bonks ----------
+function doBonk(material, strength) {
+  if (bonkTimer > 0) return;
+  bonkTimer = 0.11;
+  sfx.bonk(material, strength);
+  lastBonk.mat = material;
+  lastBonk.pitch = sfx.stats.last ? sfx.stats.last.pitch : 1;
+  lastBonk.t = performance.now();
+}
+
+// ---------- collisions: sphere against 3D solids ----------
+let contactGround = false;
+function pushOut(nx, ny, nz, pen, material, impact) {
+  P.pos.x += nx * pen;
+  P.pos.y += ny * pen;
+  P.pos.z += nz * pen;
+  const vn = P.vel.x * nx + P.vel.y * ny + P.vel.z * nz;
+  if (vn < 0) {
+    const speed = -vn;
+    const beforeY = P.vel.y;
+    P.vel.x -= nx * vn;
+    P.vel.y -= ny * vn;
+    P.vel.z -= nz * vn;
+    if (ny > 0.6 && beforeY <= 0.01) {
+      contactGround = true;
+      if (speed > 3.2) doBonk(material, clamp(speed / 11, 0.35, 1.15));
+    } else if (speed > 1.7 && ny < 0.6) {
+      doBonk(material, clamp(speed / 8.5, 0.3, 1.15));
     }
-    for (let i = 0; i < boxes.length; i++) {
-      const b = boxes[i];
-      const cx = clamp(pos.x, b.x1, b.x2);
-      const cz = clamp(pos.z, b.z1, b.z2);
-      const dx = pos.x - cx;
-      const dz = pos.z - cz;
-      const d2 = dx * dx + dz * dz;
-      if (d2 > 1e-9) {
-        if (d2 < r * r) {
-          const d = Math.sqrt(d2);
-          pos.x += (dx / d) * (r - d);
-          pos.z += (dz / d) * (r - d);
+    void impact;
+  }
+}
+
+function collideSolids() {
+  const solids = world.solids;
+  for (let iter = 0; iter < 2; iter++) {
+    for (let i = 0; i < solids.length; i++) {
+      const s = solids[i];
+      if (s.t === 'cyl') {
+        const cy = clamp(P.pos.y, s.y0, s.y1);
+        const dx = P.pos.x - s.x;
+        const dy = P.pos.y - cy;
+        const dz = P.pos.z - s.z;
+        const rr = s.r + R;
+        // quick reject
+        if (Math.abs(dx) > rr || Math.abs(dz) > rr) continue;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 >= rr * rr) continue;
+        let d = Math.sqrt(d2);
+        let nx;
+        let ny;
+        let nz;
+        if (d > 1e-6) {
+          nx = dx / d;
+          ny = dy / d;
+          nz = dz / d;
+        } else {
+          nx = dx >= 0 ? 1 : -1;
+          ny = 0;
+          nz = 0;
+          d = 0;
         }
+        pushOut(nx, ny, nz, rr - d, s.m);
       } else {
-        // Centre is inside the box: push out through the nearest side.
-        const l = pos.x - b.x1;
-        const ri = b.x2 - pos.x;
-        const tp = pos.z - b.z1;
-        const bo = b.z2 - pos.z;
-        const m = Math.min(l, ri, tp, bo);
-        if (m === l) pos.x = b.x1 - r;
-        else if (m === ri) pos.x = b.x2 + r;
-        else if (m === tp) pos.z = b.z1 - r;
-        else pos.z = b.z2 + r;
+        // AABB
+        if (P.pos.x < s.x1 - R || P.pos.x > s.x2 + R || P.pos.z < s.z1 - R || P.pos.z > s.z2 + R || P.pos.y < s.y0 - R || P.pos.y > s.y1 + R) continue;
+        const cx = clamp(P.pos.x, s.x1, s.x2);
+        const cy = clamp(P.pos.y, s.y0, s.y1);
+        const cz = clamp(P.pos.z, s.z1, s.z2);
+        const dx = P.pos.x - cx;
+        const dy = P.pos.y - cy;
+        const dz = P.pos.z - cz;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > 1e-9) {
+          if (d2 >= R * R) continue;
+          const d = Math.sqrt(d2);
+          pushOut(dx / d, dy / d, dz / d, R - d, s.m);
+        } else {
+          // Centre is inside the box: leave through the nearest face.
+          const dxl = P.pos.x - s.x1;
+          const dxr = s.x2 - P.pos.x;
+          const dyl = P.pos.y - s.y0;
+          const dyr = s.y1 - P.pos.y;
+          const dzl = P.pos.z - s.z1;
+          const dzr = s.z2 - P.pos.z;
+          const m = Math.min(dxl, dxr, dyl, dyr, dzl, dzr);
+          if (m === dxl) pushOut(-1, 0, 0, dxl + R, s.m);
+          else if (m === dxr) pushOut(1, 0, 0, dxr + R, s.m);
+          else if (m === dyl) pushOut(0, -1, 0, dyl + R, s.m);
+          else if (m === dyr) pushOut(0, 1, 0, dyr + R, s.m);
+          else if (m === dzl) pushOut(0, 0, -1, dzl + R, s.m);
+          else pushOut(0, 0, 1, dzr + R, s.m);
+        }
       }
     }
   }
+}
+
+function inWater(x, z) {
+  for (const w of world.water) {
+    if (w.round) {
+      const dx = x - w.round.x;
+      const dz = z - w.round.z;
+      if (dx * dx + dz * dz < w.round.r * w.round.r) return w.name;
+    } else if (x >= w.x1 && x <= w.x2 && z >= w.z1 && z <= w.z2) return w.name;
+  }
+  return null;
 }
 
 // ---------- player physics ----------
 const _axis = new THREE.Vector3();
 const _q = new THREE.Quaternion();
 
-function stepPlayer(dt, mx, mz, inputMag) {
-  // Grow or shrink the body smoothly while keeping the feet planted.
-  const extTarget = extFor(collected);
-  if (P.ext !== extTarget) {
-    const prev = P.ext;
-    P.ext += (extTarget - P.ext) * (1 - Math.exp(-9 * dt));
-    if (Math.abs(extTarget - P.ext) < 0.002) P.ext = extTarget;
-    P.pos.y += P.ext - prev;
+function stepPlayer(dt, mx, mz, coast = false) {
+  // Coasting (after the kick, or in a scripted moment) keeps its speed.
+  if (!coast) {
+    const acc = P.grounded ? 42 : 18;
+    P.vel.x = approach(P.vel.x, mx * MOVE_SPEED, acc * dt);
+    P.vel.z = approach(P.vel.z, mz * MOVE_SPEED, acc * dt);
   }
 
-  // Horizontal acceleration toward the wanted velocity (camera relative).
-  const acc = P.grounded ? 44 : 22;
-  P.vel.x = approach(P.vel.x, mx * MOVE_SPEED, acc * dt);
-  P.vel.z = approach(P.vel.z, mz * MOVE_SPEED, acc * dt);
-
-  // Jump
-  if (jumpBuffer > 0 && P.grounded) {
+  // Jump (only after it is unlocked)
+  if (jumpBuffer > 0 && P.grounded && jumpUnlocked) {
     P.vel.y = JUMP_V;
     P.grounded = false;
     jumpBuffer = 0;
-    P.hopTimer = 0.28;
+    contactGround = false;
     sfx.jump();
-  }
-
-  // Little hops while rolling along the ground.
-  const speed = Math.hypot(P.vel.x, P.vel.z);
-  P.hopTimer -= dt;
-  if (P.grounded && speed > 2.0 && inputMag > 0.25 && P.hopTimer <= 0) {
-    P.vel.y = HOP_V + speed * 0.07;
-    P.grounded = false;
-    P.hopTimer = 0.34 + Math.random() * 0.08;
   }
 
   P.vel.y -= GRAV * dt;
   if (P.vel.y < -34) P.vel.y = -34;
 
-  const clearance = R + P.ext;
   const prevX = P.pos.x;
   const prevZ = P.pos.z;
-  const prevFeetY = P.pos.y - clearance;
+  const prevFeet = P.pos.y - R;
 
-  // Move sideways first, then resolve walls.
   P.pos.x += P.vel.x * dt;
-  P.pos.z += P.vel.z * dt;
-  resolveWalls(P.pos, R * 0.92);
-  const lim = PARK_HALF - 0.75;
-  P.pos.x = clamp(P.pos.x, -lim, lim);
-  P.pos.z = clamp(P.pos.z, -lim, lim);
-
-  // Move vertically and find the ground or surface under the feet.
   P.pos.y += P.vel.y * dt;
-  const feetY = P.pos.y - clearance;
-  const gh = world.groundHeight(P.pos.x, P.pos.z, prevFeetY + STEP);
-  if (P.vel.y <= 0 && feetY <= gh + 0.0001) {
+  P.pos.z += P.vel.z * dt;
+
+  contactGround = false;
+  collideSolids();
+  world.confine(P.pos, inCavern);
+
+  // Ground: hills, ramps, decks, water and the cavern floor.
+  const feet = P.pos.y - R;
+  const g = world.groundInfo(P.pos.x, P.pos.z, prevFeet + STEP);
+  if (P.vel.y <= 0 && feet <= g.h + 0.0001) {
     const impact = -P.vel.y;
-    P.pos.y = gh + clearance;
+    P.pos.y = g.h + R;
     P.vel.y = 0;
-    if (!P.grounded && impact > 5) {
-      anim.landSquash = Math.min(1, impact / 16);
-      if (impact > 10) sfx.land();
+    if (!P.grounded && impact > 2.2) {
+      if (g.m === 'water') doBonk('water', clamp(impact / 9, 0.4, 1.1));
+      else if (impact > 4.2) doBonk(g.m, clamp(impact / 11, 0.3, 1.1));
     }
     P.grounded = true;
   } else {
-    P.grounded = false;
+    P.grounded = contactGround;
   }
 
-  // Roll the head by the distance it travelled.
+  // Splash and drag in water (creek, pond, water hazard)
+  const wn = inWater(P.pos.x, P.pos.z);
+  if (wn && P.pos.y - R < 0.3) {
+    if (splashTimer <= 0) {
+      splashTimer = 1.1;
+      doBonk('water', 0.95);
+      if (wn !== 'creek') sfx.splashBig();
+    }
+    P.vel.x *= 1 - 2.2 * dt;
+    P.vel.z *= 1 - 2.2 * dt;
+  }
+
+  // Roll the head by the distance it travelled on the ground.
   const movedX = P.pos.x - prevX;
   const movedZ = P.pos.z - prevZ;
   const dist = Math.hypot(movedX, movedZ);
-  if (dist > 1e-5) {
+  if (P.grounded && dist > 1e-5) {
     _axis.set(movedZ, 0, -movedX).normalize();
     _q.setFromAxisAngle(_axis, dist / R);
     player.head.quaternion.premultiply(_q);
@@ -317,190 +377,152 @@ function stepPlayer(dt, mx, mz, inputMag) {
   player.group.position.copy(P.pos);
 }
 
-function updateBodyVisuals(dt, t, speed) {
-  const sf = Math.min(1, speed / MOVE_SPEED);
-  if (speed > 0.5) anim.bodyYawTarget = Math.atan2(P.vel.x, P.vel.z);
-  anim.bodyYaw = angLerp(anim.bodyYaw, anim.bodyYawTarget, 1 - Math.exp(-9 * dt));
-  player.body.rotation.y = anim.bodyYaw;
-
-  anim.landSquash = Math.max(0, anim.landSquash - dt * 5.5);
-  const hopPhase = t * 12.5;
-  const bob = P.grounded ? Math.abs(Math.sin(hopPhase)) * 0.055 * sf : 0;
-  player.body.position.y = bob - anim.landSquash * 0.12;
-  player.body.rotation.x = sf * 0.15 + (P.grounded ? 0 : 0.1);
-  player.body.rotation.z = P.grounded ? Math.sin(hopPhase) * 0.045 * sf : 0;
-
-  player.head.scale.set(1 + anim.landSquash * 0.12, 1 - anim.landSquash * 0.16, 1 + anim.landSquash * 0.12);
-
-  const parts = player.parts;
-  const k = 1 - Math.exp(-16 * dt);
-  const sw = Math.sin(hopPhase) * sf;
-  const air = P.grounded ? 0 : 1;
-  parts.legL.rotation.x = lerp(parts.legL.rotation.x, P.grounded ? sw * 0.55 : 0.4, k);
-  parts.legR.rotation.x = lerp(parts.legR.rotation.x, P.grounded ? -sw * 0.55 : -0.3, k);
-  parts.armL.rotation.x = lerp(parts.armL.rotation.x, -sw * 0.5 - air * 0.55, k);
-  parts.armR.rotation.x = lerp(parts.armR.rotation.x, sw * 0.5 - air * 0.55, k);
-
-  for (const key of Object.keys(anim.popT)) {
-    anim.popT[key] = Math.min(1, anim.popT[key] + dt * 2.8);
-    const s = 1 + Math.sin(anim.popT[key] * Math.PI) * 0.32;
-    parts[key].scale.setScalar(s);
-    if (anim.popT[key] >= 1) {
-      parts[key].scale.setScalar(1);
-      delete anim.popT[key];
-    }
-  }
-}
-
 // ---------- camera ----------
 function computeGameCamera(outPos, outLook) {
-  const ext = P.ext;
-  const dist = 6.9 + ext * 0.45;
-  const height = 3.3 + ext * 0.5;
-  outLook.set(P.pos.x, P.pos.y - ext * 0.5 + 0.35, P.pos.z);
+  const cp = Math.cos(camPitch);
+  const sp = Math.sin(camPitch);
+  outLook.set(P.pos.x, P.pos.y + 0.45, P.pos.z);
   outPos.set(
-    outLook.x + Math.sin(camYaw) * dist,
-    outLook.y + height,
-    outLook.z + Math.cos(camYaw) * dist,
+    outLook.x + Math.sin(camYaw) * cp * CAM_DIST,
+    outLook.y + sp * CAM_DIST,
+    outLook.z + Math.cos(camYaw) * cp * CAM_DIST,
   );
-  if (outPos.y < 1.0) outPos.y = 1.0;
+  if (inCavern) {
+    const c = world.cavern;
+    // keep the camera inside the cave
+    const dx = outPos.x - c.center.x;
+    const dz = outPos.z - c.center.z;
+    const d = Math.hypot(dx, dz);
+    const max = c.radius - 1.6;
+    if (d > max) {
+      outPos.x = c.center.x + (dx / d) * max;
+      outPos.z = c.center.z + (dz / d) * max;
+    }
+    if (outPos.y > c.floorY + 5.6) outPos.y = c.floorY + 5.6;
+    if (outPos.y < c.floorY + 1.0) outPos.y = c.floorY + 1.0;
+  } else if (outPos.y < 0.7) {
+    outPos.y = 0.7;
+  }
 }
 
 function updateCamera(dt) {
-  const speed = Math.hypot(P.vel.x, P.vel.z);
-  if (speed > 0.6) {
-    const targetYaw = Math.atan2(-P.vel.x, -P.vel.z);
-    camYaw = angLerp(camYaw, targetYaw, 1 - Math.exp(-2.1 * dt));
-  }
   computeGameCamera(desiredCam, desiredLook);
-  const kp = 1 - Math.exp(-9 * dt);
-  const kl = 1 - Math.exp(-13 * dt);
-  camPos.lerp(desiredCam, kp);
-  camLook.lerp(desiredLook, kl);
+  camPos.lerp(desiredCam, 1 - Math.exp(-11 * dt));
+  camLook.lerp(desiredLook, 1 - Math.exp(-16 * dt));
   camera.position.copy(camPos);
   camera.lookAt(camLook);
 }
 
 function snapCamera() {
-  camYaw = START_YAW;
   computeGameCamera(camPos, camLook);
   camera.position.copy(camPos);
   camera.lookAt(camLook);
 }
 
 function updateTitleCamera(t) {
-  const a = -1.02 + Math.sin(t * 0.11) * 0.42;
-  camera.position.set(Math.sin(a) * 17.5, 7.2 + Math.sin(t * 0.2) * 0.6, -0.5 + Math.cos(a) * 17.5);
-  camera.lookAt(0, 2.3, -1.2);
+  const a = 0.55 + Math.sin(t * 0.09) * 0.3;
+  camera.position.set(0.2 + Math.sin(a) * 12.5, 7.0 + Math.sin(t * 0.2) * 0.4, 0.6 + Math.cos(a) * 12.5);
+  camera.lookAt(-5.2, 2.7, -2.4);
 }
 
-// ---------- pickups ----------
-function findNearPart() {
-  for (const def of PART_DEFS) {
-    if (collected.has(def.key)) continue;
-    const dh = Math.hypot(P.pos.x - def.x, P.pos.z - def.z);
-    const dv = Math.abs(P.pos.y - (def.y + 0.25));
-    if (dh < 1.9 && dv < 2.5) return def.key;
+function setCavernEnv(on) {
+  for (const l of world.cavern.lights) {
+    if (on && !l.parent) scene.add(l);
+    else if (!on && l.parent) scene.remove(l);
   }
-  return null;
-}
-
-function collectPart(key) {
-  if (collected.has(key)) return;
-  collected.add(key);
-  world.setPickupVisible(key, false);
-  player.setPartVisible(key, true);
-  anim.popT[key] = 0;
-  updateBadges(key);
-  sfx.pickup();
-  const n = collected.size;
-  showToast(`${PART_FLAVOR[key]} (${n}/6)`, 3.6);
-  if (n >= 6) winTimer = 1.3;
-  nearPart = null;
-  updatePrompt();
-}
-
-function nearestRemaining() {
-  let best = null;
-  let bd = Infinity;
-  for (const def of PART_DEFS) {
-    if (collected.has(def.key)) continue;
-    const dx = def.x - P.pos.x;
-    const dz = def.z - P.pos.z;
-    const d = Math.hypot(dx, dz);
-    if (d < bd) {
-      bd = d;
-      best = def;
-    }
+  if (on) {
+    scene.background.set('#130d0a');
+    scene.fog.color.set('#1a130e');
+    scene.fog.near = 13;
+    scene.fog.far = 54;
+    sun.intensity = 0.5;
+    hemi.intensity = 0.42;
+  } else {
+    scene.background.set(SKY);
+    scene.fog.color.set('#a9dcff');
+    scene.fog.near = 55;
+    scene.fog.far = 135;
+    sun.intensity = 2.05;
+    hemi.intensity = 1.15;
   }
-  return best ? { def: best, dist: bd } : null;
 }
 
-function updateCompass() {
-  const near = nearestRemaining();
-  if (!near) {
-    compassEl.classList.add('done');
-    return;
-  }
-  compassEl.classList.remove('done');
-  const dx = near.def.x - P.pos.x;
-  const dz = near.def.z - P.pos.z;
-  const fx = -Math.sin(camYaw);
-  const fz = -Math.cos(camYaw);
-  const rx = Math.cos(camYaw);
-  const rz = -Math.sin(camYaw);
-  const relX = dx * rx + dz * rz;
-  const relF = dx * fx + dz * fz;
-  const deg = (Math.atan2(relX, relF) * 180) / Math.PI;
-  compassArrow.style.transform = `rotate(${deg.toFixed(1)}deg)`;
-  compassLabel.textContent = `${near.def.label} · ${Math.max(1, Math.round(near.dist))} m`;
+// ---------- tee shot and the hole ----------
+function startShot() {
+  if (phase !== 'play' || inCavern) return;
+  phase = 'shot';
+  shotT = 0;
+  shotHit = false;
+  P.vel.set(0, 0, 0);
+  P.pos.y = R;
+  grabQueued = false;
+  golferSwingT = 0;
+  sfx.shout();
+  showToast('"Foooouuurrr!"', 2.2);
+  promptEl.classList.add('hidden');
+}
+
+function teleportToCavern() {
+  const c = world.cavern;
+  inCavern = true;
+  holeTeleported = true;
+  setCavernEnv(true);
+  P.pos.set(c.spawn.x, c.floorY + R + 0.02, c.spawn.z);
+  P.vel.set(0, 0, 0);
+  P.grounded = true;
+  player.head.quaternion.identity();
+  camYaw = SAFE_YAW;
+  camPitch = 0.42;
+  snapCamera();
+  updateArea(true);
+  showToast('Welcome to the Mole Cavern! Mind the locals.', 4);
 }
 
 // ---------- state changes ----------
 function resetRun() {
-  collected = new Set(['head']);
-  for (const def of PART_DEFS) {
-    world.setPickupVisible(def.key, true);
-    player.setPartVisible(def.key, false);
-  }
   P.pos.copy(START_POS);
   P.vel.set(0, 0, 0);
   P.grounded = true;
-  P.ext = 0;
-  P.hopTimer = 0.3;
-  anim.bodyYaw = 0;
-  anim.bodyYawTarget = 0;
-  anim.landSquash = 0;
-  anim.popT = {};
-  for (const key of Object.keys(player.parts)) {
-    player.parts[key].scale.setScalar(1);
-    player.parts[key].rotation.x = 0;
-  }
   player.head.quaternion.identity();
-  player.head.scale.setScalar(1);
   player.group.position.copy(P.pos);
+  camYaw = START_YAW;
+  camPitch = START_PITCH;
+  phase = 'kick';
+  kickT = 0;
+  kickHit = false;
+  kickCamDone = false;
+  shotT = 0;
+  shotHit = false;
+  holeT = 0;
+  golferSwingT = -1;
   jumpBuffer = 0;
   grabQueued = false;
-  nearPart = null;
-  winTimer = 0;
-  hintFollowShown = false;
+  bonkTimer = 0;
+  splashTimer = 0;
   tPlay = 0;
-  updateBadges();
-  updatePrompt();
+  nearTee = false;
+  nearForeman = false;
+  inCavern = false;
+  fadeDir = 0;
+  fadeVal = 0;
+  holeTeleported = false;
+  fadeEl.style.opacity = '0';
+  setCavernEnv(false);
+  world.resetActors();
+  updateArea(true);
+  promptEl.classList.add('hidden');
   snapCamera();
 }
 
 function startGame() {
-  if (state !== 'title' && state !== 'won') return;
-  unlockAudio();
+  if (state !== 'title') return;
+  sfx.unlock();
   resetRun();
   titleScreen.classList.add('hidden');
-  winScreen.classList.add('hidden');
   pauseScreen.classList.add('hidden');
   state = 'playing';
   setStateClass();
-  sfx.start();
-  showToast('Roll down the slide! Find your missing bits.', 4);
+  showToast('Hyah! Down the slide you go!', 2.2);
 }
 
 function setPaused(paused) {
@@ -519,31 +541,12 @@ function setPaused(paused) {
   }
 }
 
-function showWin() {
-  state = 'won';
-  setStateClass();
-  winScreen.classList.remove('hidden');
-  promptEl.classList.add('hidden');
-  clearTimeout(toastTimer);
-  toastEl.classList.remove('show');
-  sfx.win();
-}
-
-function closeWin() {
-  if (state !== 'won') return;
-  state = 'playing';
-  setStateClass();
-  winScreen.classList.add('hidden');
-  last = performance.now();
-  showToast('The park is yours. Roll around and enjoy!', 3);
-}
-
 function updatePadLine() {
   const st = input.padConnected ? 'connected:' + input.padName : 'none';
   if (st === padLineState) return;
   padLineState = st;
   if (input.padConnected) {
-    padLine.textContent = `Controller connected — press A to play`;
+    padLine.textContent = 'Controller connected — press A to play';
     padLine.classList.add('connected');
   } else {
     padLine.innerHTML = 'On a controller: press <b>A</b> to play';
@@ -554,40 +557,150 @@ function updatePadLine() {
 // ---------- per-frame game update ----------
 function updateGame(dt, st) {
   tPlay += dt;
-  // Move input relative to the camera.
+  bonkTimer -= dt;
+  splashTimer -= dt;
+
+  // Free look: right stick / look pad / J L I K orbit the camera around the head.
+  camYaw -= st.lookX * TURN_SPEED * dt;
+  camPitch = clamp(camPitch + st.lookY * PITCH_SPEED * dt, PITCH_MIN, PITCH_MAX);
+
+  const playing = phase === 'play';
   const fx = -Math.sin(camYaw);
   const fz = -Math.cos(camYaw);
   const rx = Math.cos(camYaw);
   const rz = -Math.sin(camYaw);
-  let mx = rx * st.x + fx * st.y;
-  let mz = rz * st.x + fz * st.y;
-  const mm = Math.hypot(mx, mz);
-  if (mm > 1) {
-    mx /= mm;
-    mz /= mm;
+  let mx = 0;
+  let mz = 0;
+  if (playing) {
+    mx = rx * st.x + fx * st.y;
+    mz = rz * st.x + fz * st.y;
+    const mm = Math.hypot(mx, mz);
+    if (mm > 1) {
+      mx /= mm;
+      mz /= mm;
+    }
   }
-  stepPlayer(dt, mx, mz, Math.min(1, Math.hypot(st.x, st.y)));
-  updateBodyVisuals(dt, tGlobal, Math.hypot(P.vel.x, P.vel.z));
 
-  // Pickups
-  nearPart = findNearPart();
-  if (grabQueued && nearPart) collectPart(nearPart);
-  grabQueued = false;
+  if (phase === 'kick') {
+    kickT += dt;
+    if (!kickHit && kickT >= KICK_HIT) {
+      kickHit = true;
+      P.vel.set(8.0, 1.5, 0);
+      P.grounded = false;
+      sfx.grunt();
+    }
+    stepPlayer(dt, 0, 0, kickHit);
+    // Hand control over once the head is off the end of the slide.
+    if (kickT >= KICK_END && (P.pos.x > 4.3 || kickT > 5)) {
+      phase = 'play';
+      updateArea(true);
+      showToast('You are rolling! Roll east, over the hill, to the dirt road.', 4);
+    }
+  }
+  if (phase === 'kick' && !kickCamDone) {
+    // Side-on view of the kid and the head on top of the playset.
+    camera.position.copy(CINE_POS);
+    camera.lookAt(CINE_LOOK);
+    if (kickHit && P.pos.x > -6.2) {
+      kickCamDone = true;
+      camYaw = KICK_YAW;
+      camPitch = KICK_PITCH;
+      snapCamera();
+    }
+  } else if (phase === 'kick' && kickCamDone) {
+    // Swing from the side view round behind the head as it rolls down the slide.
+    const k = clamp((P.pos.x + 6.2) / 8.2, 0, 1);
+    camYaw = lerp(KICK_YAW, START_YAW, k);
+    camPitch = lerp(KICK_PITCH, START_PITCH, k);
+  } else if (phase === 'play') {
+    stepPlayer(dt, mx, mz);
+    jumpBuffer -= dt;
+    // Interactions
+    const tee = world.tee;
+    const dTee = Math.hypot(P.pos.x - tee.x, P.pos.z - tee.z);
+    nearTee = !inCavern && dTee < tee.r && Math.abs(P.pos.y - R) < 0.7;
+    const fm = world.cavern.foreman;
+    const dFm = Math.hypot(P.pos.x - fm.x, P.pos.z - fm.z);
+    nearForeman = inCavern && dFm < 2.9 && P.pos.y < -10;
+    if (grabQueued && nearTee) startShot();
+  } else if (phase === 'shot') {
+    shotT += dt;
+    if (shotT < 0.3) {
+      P.pos.set(P.pos.x, R, P.pos.z);
+      P.vel.set(0, 0, 0);
+    } else if (!shotHit) {
+      shotHit = true;
+      shotT0 = shotT;
+      const hole = world.hole;
+      const T = SHOT_T;
+      const dx = hole.x - P.pos.x;
+      const dz = hole.z - P.pos.z;
+      P.vel.set(dx / T, (R - P.pos.y + 0.5 * GRAV * T * T) / T, dz / T);
+      P.grounded = false;
+      sfx.swing();
+    } else {
+      P.vel.y -= GRAV * dt;
+      P.pos.x += P.vel.x * dt;
+      P.pos.y += P.vel.y * dt;
+      P.pos.z += P.vel.z * dt;
+      // fast forward spin in the air
+      const hs = Math.hypot(P.vel.x, P.vel.z);
+      if (hs > 0.1) {
+        _axis.set(P.vel.z / hs, 0, -P.vel.x / hs);
+        _q.setFromAxisAngle(_axis, 16 * dt);
+        player.head.quaternion.premultiply(_q);
+      }
+      if (P.pos.y <= R + 0.02 && P.vel.y < 0 && shotT - shotT0 > 0.5) {
+        const hole = world.hole;
+        phase = 'hole';
+        holeT = 0;
+        P.pos.set(hole.x, R, hole.z);
+        P.vel.set(0, -1.5, 0);
+        world.setFlag(false);
+        sfx.holeIn();
+        showToast('Hole in one!', 1.8);
+      }
+    }
+  } else if (phase === 'hole') {
+    holeT += dt;
+    // Fall into the hole until the screen is black; after the teleport, hold still.
+    if (!holeTeleported) {
+      P.vel.y -= GRAV * 0.75 * dt;
+      P.pos.y += P.vel.y * dt;
+      player.head.rotation.y += dt * 6;
+      if (P.pos.y < -2.4 && fadeDir === 0) fadeDir = 1;
+    }
+  }
+
+  player.group.position.copy(P.pos);
+
+  // Fade through to the cavern and back.
+  if (fadeDir !== 0) {
+    fadeVal = clamp(fadeVal + (fadeDir * dt) / 0.45, 0, 1);
+    fadeEl.style.opacity = fadeVal.toFixed(3);
+    if (fadeDir > 0 && fadeVal >= 1 && !holeTeleported) {
+      teleportToCavern();
+      fadeDir = -1;
+      holeT = 0;
+    } else if (fadeDir < 0 && fadeVal <= 0) {
+      fadeDir = 0;
+      phase = 'play';
+      updateArea(true);
+    }
+  }
+
+  // Tee man waves when the head comes near, and swings when he takes the shot.
+  if (golferSwingT >= 0) {
+    golferSwingT += dt;
+    if (golferSwingT > 1.4) golferSwingT = -1;
+  }
+  const gp = world.golferPos;
+  const golferWave = phase === 'play' && !inCavern && Math.hypot(P.pos.x - gp.x, P.pos.z - gp.z) < 9;
+
   updatePrompt();
-
-  updateCamera(dt);
-  world.update(dt, tGlobal);
-  updateCompass();
-
-  if (!hintFollowShown && tPlay > 7.5 && collected.size < 6) {
-    hintFollowShown = true;
-    showToast('Follow the gold arrow to the next body part.', 3.4);
-  }
-  if (winTimer > 0) {
-    winTimer -= dt;
-    if (winTimer <= 0) showWin();
-  }
-  jumpBuffer -= dt;
+  updateArea();
+  if (!(phase === 'kick' && !kickCamDone)) updateCamera(dt);
+  world.update(dt, tGlobal, { kickT: phase === 'kick' ? kickT : (kickHit ? 2 : -1), golferWave, golferSwingT, player: P.pos, camera });
 }
 
 // ---------- main loop ----------
@@ -603,7 +716,10 @@ function resize() {
     renderer.setPixelRatio(dpr);
     renderer.setSize(w, h, false);
   }
-  camera.aspect = w / Math.max(1, h);
+  const aspect = w / Math.max(1, h);
+  camera.aspect = aspect;
+  // Narrow portrait screens get a wider view so the action is not cropped.
+  camera.fov = aspect >= 0.8 ? 58 : Math.min(74, 58 + (0.8 - aspect) * 40);
   camera.updateProjectionMatrix();
 }
 window.addEventListener('resize', resize);
@@ -617,32 +733,30 @@ function frame(now) {
   tGlobal += dt;
 
   const st = input.sample();
-  let started = false;
 
   for (const e of st.events) {
     if (state === 'title') {
-      if (e === 'jump' || e === 'grab') {
-        startGame();
-        started = true;
-      }
+      if (e === 'jump' || e === 'grab') startGame();
     } else if (state === 'playing') {
       if (e === 'jump') jumpBuffer = 0.14;
       else if (e === 'grab') grabQueued = true;
       else if (e === 'pause') setPaused(true);
     } else if (state === 'paused') {
       if (e === 'pause' || e === 'jump' || e === 'grab') setPaused(false);
-    } else if (state === 'won') {
-      if (e === 'jump' || e === 'grab' || e === 'pause') closeWin();
     }
   }
 
   if (state === 'title') {
     updateTitleCamera(tGlobal);
-    world.update(dt, tGlobal);
+    world.update(dt, tGlobal, { kickT: -1, golferWave: false, golferSwingT: -1, player: P.pos, camera });
     updatePadLine();
-  } else if (state === 'playing' && !started) {
+  } else if (state === 'playing') {
     updateGame(dt, st);
   }
+
+  // Keep the shadow box around the head wherever it is.
+  sun.position.set(P.pos.x + 16, P.pos.y + 28, P.pos.z + 14);
+  sun.target.position.set(P.pos.x, P.pos.y, P.pos.z);
 
   renderer.render(scene, camera);
 }
@@ -652,7 +766,7 @@ requestAnimationFrame(frame);
 function onTap(el, fn) {
   el.addEventListener('click', (e) => {
     e.preventDefault();
-    unlockAudio();
+    sfx.unlock();
     fn(e);
   });
 }
@@ -666,36 +780,54 @@ onTap($('restartBtn'), () => {
   resetRun();
   setStateClass();
   last = performance.now();
-  showToast('Fresh start! Roll down the slide.', 3);
-});
-onTap($('keepBtn'), () => closeWin());
-onTap($('againBtn'), () => {
-  winScreen.classList.add('hidden');
-  state = 'playing';
-  resetRun();
-  setStateClass();
-  last = performance.now();
-  sfx.start();
-  showToast('Round two! Roll down the slide.', 3);
+  showToast('Fresh start! Hyah!', 2.4);
 });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && state === 'playing') setPaused(true);
 });
 
-// Small debug hook for automated checks (also handy for tinkering).
+// ---------- small debug hook for automated checks ----------
 window.__BPS = {
   get state() { return state; },
-  get collected() { return Array.from(collected); },
+  get phase() { return phase; },
   get pos() { return { x: P.pos.x, y: P.pos.y, z: P.pos.z }; },
+  get vel() { return { x: P.vel.x, y: P.vel.y, z: P.vel.z }; },
   get grounded() { return P.grounded; },
-  get ext() { return P.ext; },
   get camYaw() { return camYaw; },
-  get nearPart() { return nearPart; },
-  get partDefs() { return PART_DEFS; },
-  player, world, input, startGame, resetRun, setPaused,
-  teleport(x, z) {
-    P.pos.set(x, world.groundHeight(x, z, 50) + R + P.ext + 0.02, z);
+  get camPitch() { return camPitch; },
+  get inCavern() { return inCavern; },
+  get jumpUnlocked() { return jumpUnlocked; },
+  get nearTee() { return nearTee; },
+  get nearForeman() { return nearForeman; },
+  get kickT() { return kickT; },
+  get area() { return areaNameEl.textContent; },
+  get prompt() { return promptEl.classList.contains('hidden') ? null : promptText.textContent + ' | ' + promptHint.textContent; },
+  get bonkCounts() { return Object.assign({}, sfx.stats.counts); },
+  get lastBonk() { return Object.assign({}, lastBonk); },
+  get golferWave() { return world.golfer.armL.rotation.z; },
+  get info() { return { calls: renderer.info.render.calls, tris: renderer.info.render.triangles, programs: renderer.info.programs ? renderer.info.programs.length : 0 }; },
+  player, world, input, startGame, resetRun, setPaused, sfx,
+  unlockJump() { jumpUnlocked = true; body.classList.add('jump-unlocked'); },
+  skipKick() { phase = 'play'; kickT = KICK_END; kickHit = true; updateArea(true); },
+  startShot,
+  teleport(x, z, y) {
+    const floor = y === undefined ? world.groundInfo(x, z, 50).h : y;
+    if (y !== undefined && y < -5) {
+      inCavern = true;
+      setCavernEnv(true);
+    } else if (inCavern) {
+      inCavern = false;
+      setCavernEnv(false);
+    }
+    P.pos.set(x, floor + R + 0.02, z);
     P.vel.set(0, 0, 0);
+    P.grounded = true;
+    snapCamera();
+    updateArea(true);
+  },
+  setCam(yaw, pitch) {
+    camYaw = yaw;
+    if (pitch !== undefined) camPitch = pitch;
     snapCamera();
   },
 };
