@@ -1,5 +1,6 @@
 // Keyboard, touch and Bluetooth controller (Gamepad API) input.
-// All three feed the same move vector and the same event list.
+// Move stick = left stick / WASD. Look stick = right stick / look pad / J L I K.
+// A / cross = jump (only after it is unlocked), X / square = use, Start = pause.
 
 export class Input {
   constructor() {
@@ -11,6 +12,10 @@ export class Input {
     this.padName = '';
     this.padConnected = false;
     this.prevPad = new Map();
+    this.stickX = 0;
+    this.stickY = 0;
+    this.lookX = 0;
+    this.lookY = 0;
     this._bindKeyboard();
   }
 
@@ -20,7 +25,7 @@ export class Input {
       if (c === 'Space' || c.startsWith('Arrow')) e.preventDefault();
       if (e.repeat) return;
       this.keys.add(c);
-      if (c === 'Space' || c === 'Enter' || c === 'KeyJ') this.events.push('jump');
+      if (c === 'Space' || c === 'Enter') this.events.push('jump');
       else if (c === 'KeyE' || c === 'KeyF') this.events.push('grab');
       else if (c === 'Escape' || c === 'KeyP') this.events.push('pause');
     });
@@ -28,13 +33,10 @@ export class Input {
     window.addEventListener('blur', () => this.keys.clear());
   }
 
-  bindTouch({ stickEl, knobEl, jumpEl, grabEl }) {
-    this.stickX = 0;
-    this.stickY = 0;
+  _bindStick(el, knob, set) {
     let activeId = null;
-
-    const moveStick = (e) => {
-      const r = stickEl.getBoundingClientRect();
+    const move = (e) => {
+      const r = el.getBoundingClientRect();
       const ox = r.left + r.width / 2;
       const oy = r.top + r.height / 2;
       const max = r.width * 0.3;
@@ -45,35 +47,37 @@ export class Input {
         dx *= max / len;
         dy *= max / len;
       }
-      knobEl.style.transform = `translate(${dx}px, ${dy}px)`;
-      this.stickX = dx / max;
-      this.stickY = -dy / max;
+      knob.style.transform = `translate(${dx}px, ${dy}px)`;
+      set(dx / max, -dy / max);
     };
-    const endStick = (e) => {
+    const end = (e) => {
       if (e.pointerId !== activeId) return;
       activeId = null;
-      this.stickX = 0;
-      this.stickY = 0;
-      knobEl.style.transform = 'translate(0px, 0px)';
-      stickEl.classList.remove('active');
+      set(0, 0);
+      knob.style.transform = 'translate(0px, 0px)';
+      el.classList.remove('active');
     };
-
-    stickEl.addEventListener('pointerdown', (e) => {
+    el.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       if (activeId !== null) return;
       activeId = e.pointerId;
-      try { stickEl.setPointerCapture(activeId); } catch (_) { /* ignore */ }
-      stickEl.classList.add('active');
-      moveStick(e);
+      try { el.setPointerCapture(activeId); } catch (_) { /* ignore */ }
+      el.classList.add('active');
+      move(e);
     });
-    stickEl.addEventListener('pointermove', (e) => {
+    el.addEventListener('pointermove', (e) => {
       if (e.pointerId !== activeId) return;
       e.preventDefault();
-      moveStick(e);
+      move(e);
     });
-    stickEl.addEventListener('pointerup', endStick);
-    stickEl.addEventListener('pointercancel', endStick);
-    stickEl.addEventListener('lostpointercapture', endStick);
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+    el.addEventListener('lostpointercapture', end);
+  }
+
+  bindTouch({ stickEl, knobEl, lookEl, lookKnobEl, jumpEl, grabEl }) {
+    this._bindStick(stickEl, knobEl, (x, y) => { this.stickX = x; this.stickY = y; });
+    this._bindStick(lookEl, lookKnobEl, (x, y) => { this.lookX = x; this.lookY = y; });
 
     const bindButton = (el, name) => {
       let id = null;
@@ -97,7 +101,7 @@ export class Input {
     bindButton(grabEl, 'grab');
   }
 
-  // Call once per frame. Returns { x, y, events }.
+  // Call once per frame. Returns { x, y, lookX, lookY, events }.
   sample() {
     const k = this.keys;
     let x = 0;
@@ -106,6 +110,13 @@ export class Input {
     if (k.has('KeyD') || k.has('ArrowRight')) x += 1;
     if (k.has('KeyW') || k.has('ArrowUp')) y += 1;
     if (k.has('KeyS') || k.has('ArrowDown')) y -= 1;
+    let lx = this.lookX;
+    let ly = this.lookY;
+    if (k.has('KeyJ')) lx -= 1;
+    if (k.has('KeyL')) lx += 1;
+    if (k.has('KeyI')) ly += 1;
+    if (k.has('KeyK')) ly -= 1;
+
     x += this.stickX || 0;
     y += this.stickY || 0;
 
@@ -117,17 +128,15 @@ export class Input {
       padSeen = true;
       if (!this.padName) this.padName = (pad.id || 'Controller').slice(0, 40);
       const ax = pad.axes || [];
-      let lx = ax.length > 0 ? ax[0] || 0 : 0;
-      let ly = ax.length > 1 ? ax[1] || 0 : 0;
-      const m = Math.hypot(lx, ly);
-      if (m < 0.18) {
-        lx = 0;
-        ly = 0;
-      } else {
-        const s = Math.min(1, (m - 0.18) / 0.72) / m;
-        lx *= s;
-        ly *= s;
-      }
+      const dead = (v) => {
+        const m = Math.abs(v);
+        if (m < 0.18) return 0;
+        return Math.sign(v) * Math.min(1, (m - 0.18) / 0.72);
+      };
+      const px = dead(ax.length > 0 ? ax[0] || 0 : 0);
+      const py = dead(ax.length > 1 ? ax[1] || 0 : 0);
+      const rx = dead(ax.length > 2 ? ax[2] || 0 : 0);
+      const ry = dead(ax.length > 3 ? ax[3] || 0 : 0);
       const bt = pad.buttons || [];
       const on = (i) => !!(bt[i] && (bt[i].pressed || bt[i].value > 0.5));
       let bx = 0;
@@ -136,17 +145,12 @@ export class Input {
       if (on(15)) bx += 1;
       if (on(12)) by += 1;
       if (on(13)) by -= 1;
-      let px = lx + bx;
-      let py = -ly + by;
-      const pm = Math.hypot(px, py);
-      if (pm > 1) {
-        px /= pm;
-        py /= pm;
-      }
-      x += px;
-      y += py;
+      x += px + bx;
+      y += -py + by;
+      lx += rx;
+      ly += -ry;
 
-      // A / cross = jump, X / square (or B, Y) = grab, Start = pause.
+      // A / cross = jump, X / square (or B, Y) = use, Start = pause.
       const cur = { jump: on(0), grab: on(2) || on(1) || on(3), pause: on(9) };
       const prev = this.prevPad.get(pad.index) || {};
       if (cur.jump && !prev.jump) this.events.push('jump');
@@ -160,13 +164,15 @@ export class Input {
     }
     this.padConnected = padSeen;
 
-    const mag = Math.hypot(x, y);
-    if (mag > 1) {
-      x /= mag;
-      y /= mag;
-    }
+    const clampMag = (vx, vy) => {
+      const mag = Math.hypot(vx, vy);
+      if (mag > 1) { vx /= mag; vy /= mag; }
+      return [vx, vy];
+    };
+    [x, y] = clampMag(x, y);
+    [lx, ly] = clampMag(lx, ly);
     const events = this.events;
     this.events = [];
-    return { x, y, events };
+    return { x, y, lookX: lx, lookY: ly, events };
   }
 }
