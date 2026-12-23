@@ -13,56 +13,48 @@
 <body class="state-title">
   <canvas id="game" aria-label="Body Parts Sandbox game view"></canvas>
 
-  <!-- Heads-up display -->
+  <!-- Heads-up display: where you are and what to try next -->
   <div id="hud" class="hud">
     <div class="hud-row">
       <div class="hud-panel">
-        <div class="hud-title">Body parts: <b id="partCount">1</b>/6</div>
-        <div id="partIcons">
-          <span class="badge on" data-part="head" title="Head"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></svg></span>
-          <span class="badge" data-part="torso" title="Torso"><svg viewBox="0 0 24 24"><rect x="7" y="5" width="10" height="14" rx="4"/></svg></span>
-          <span class="badge" data-part="armL" title="Left arm"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="5.5" height="18" rx="2.7" transform="rotate(-24 12 12)"/></svg></span>
-          <span class="badge" data-part="armR" title="Right arm"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="5.5" height="18" rx="2.7" transform="rotate(24 12 12)"/></svg></span>
-          <span class="badge" data-part="legL" title="Left leg"><svg viewBox="0 0 24 24"><rect x="7" y="3" width="5.5" height="16" rx="2.7"/><rect x="4.5" y="16" width="9" height="4.5" rx="2"/></svg></span>
-          <span class="badge" data-part="legR" title="Right leg"><svg viewBox="0 0 24 24"><rect x="11.5" y="3" width="5.5" height="16" rx="2.7"/><rect x="10.5" y="16" width="9" height="4.5" rx="2"/></svg></span>
-        </div>
+        <div class="hud-title" id="areaName">Playground</div>
+        <div class="hud-sub" id="areaHint">Roll down the slide!</div>
       </div>
       <button id="pauseBtn" class="icon-btn" type="button" aria-label="Pause"><i></i><i></i></button>
-    </div>
-    <div id="compass" class="compass">
-      <span class="arrow" id="compassArrow"><svg viewBox="0 0 24 24"><path d="M12 2 L20 21 L12 16.5 L4 21 Z"/></svg></span>
-      <span id="compassLabel">Torso · 8 m</span>
     </div>
   </div>
 
   <div id="toast" class="toast" role="status"></div>
 
   <div id="prompt" class="prompt hidden">
-    <span id="promptText">Pick up Torso</span>
-    <span id="promptHint" class="prompt-hint">E</span>
+    <span id="promptText">TEE</span>
+    <span id="promptHint" class="prompt-hint">PRESS X</span>
   </div>
 
   <!-- Touch controls (shown only on touch devices while playing) -->
   <div id="touchUI">
     <div id="stick" aria-label="Move stick"><div id="stickKnob"></div></div>
-    <button id="btnGrab" class="ctrl-btn" type="button">GRAB</button>
+    <div id="lookPad" aria-label="Look stick"><div id="lookKnob"></div></div>
+    <button id="btnGrab" class="ctrl-btn" type="button">USE</button>
     <button id="btnJump" class="ctrl-btn" type="button">JUMP</button>
   </div>
+
+  <div id="fade"></div>
 
   <!-- Start screen -->
   <div id="titleScreen" class="overlay">
     <div class="card">
       <div class="kicker">A SILLY 3D SANDBOX</div>
       <h1>Body Parts <span>Sandbox</span></h1>
-      <p class="sub">Barnaby the head has lost his body! He is stuck on top of the playground slide. Roll, hop and jump around Tumbleweed Park to find his missing bits.</p>
+      <p class="sub">Barnaby the head is stuck on top of the playset. A big kid kicks him down the long slide! Roll over the hill, duck under the fence and find the golf course. Mind your head.</p>
       <button id="startBtn" class="big-btn" type="button">TAP TO PLAY</button>
       <p class="padline" id="padLine">On a controller: press <b>A</b> to play</p>
       <ul class="howto">
-        <li><b>Touch</b><span>Stick to roll · JUMP · GRAB</span></li>
-        <li><b>Controller</b><span>Stick / D-pad to roll · A jump · X grab · Start pause</span></li>
-        <li><b>Keyboard</b><span>WASD / arrows · Space jump · E grab · P pause</span></li>
+        <li><b>Touch</b><span>Left stick roll · Right pad look · USE</span></li>
+        <li><b>Controller</b><span>Left stick roll · Right stick look · X use · Start pause</span></li>
+        <li><b>Keyboard</b><span>WASD roll · J L I K look · E use · P pause</span></li>
       </ul>
-      <p class="goal">Find 5 body parts to build Barnaby a body. 6/6 makes him whole!</p>
+      <p class="goal">Jump is locked for now. No body parts to find yet: just roll, bonk and explore. New areas coming soon.</p>
     </div>
   </div>
 
@@ -74,17 +66,6 @@
       <button id="resumeBtn" class="big-btn" type="button">RESUME</button>
       <button id="restartBtn" class="ghost-btn" type="button">Start over</button>
       <p class="padline">Press <b>A</b> or <b>Start</b> to resume</p>
-    </div>
-  </div>
-
-  <!-- Win screen -->
-  <div id="winScreen" class="overlay hidden">
-    <div class="card small">
-      <div class="kicker">6 / 6 BODY PARTS</div>
-      <h2>You're whole again!</h2>
-      <p class="sub">Barnaby has his body back. He does a happy little wiggle.</p>
-      <button id="keepBtn" class="big-btn" type="button">KEEP EXPLORING</button>
-      <button id="againBtn" class="ghost-btn" type="button">Play again</button>
     </div>
   </div>
 
